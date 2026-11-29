@@ -39,6 +39,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 MINUTO_MS = 60_000
+TOLERANCIA_PRECIO_MS = 5 * 60_000  # la vela de 1m del precio al publicar puede estar como mucho a 5 minutos
 PASO_2H = 2 * 3600 * 1000
 DIA_MS = 86_400_000
 TEMPORALIDADES = {"2h": 1, "4h": 2, "8h": 4, "12h": 6}  # cuántas velas de 2H forman una
@@ -416,12 +417,13 @@ def _cierre_manana(t: np.ndarray, v: np.ndarray, dia: int) -> Optional[float]:
 
 
 def _precio_minuto(cliente, simbolo: str, instante_ms: int) -> Optional[float]:
-    """Precio (apertura de la vela de 1m) en ``instante_ms``; ``None`` si Binance no devuelve datos."""
+    """Precio (apertura de la vela de 1m) en ``instante_ms``; ``None`` si Binance no tiene una vela de 1m a menos de
+    ``TOLERANCIA_PRECIO_MS`` (par sin operaciones en ese momento): mejor sin dato que con un precio de horas después."""
     minuto = (instante_ms // MINUTO_MS) * MINUTO_MS
     k = cliente.klines(simbolo, "1m", 1, start_time=minuto)
     if not k:
         k = cliente.klines(simbolo, "1m", 1, start_time=minuto - MINUTO_MS)
-    if not k or abs(int(k[0][0]) - minuto) >= DIA_MS:
+    if not k or abs(int(k[0][0]) - minuto) > TOLERANCIA_PRECIO_MS:
         return None
     p = float(k[0][1])
     return p if p > 0 else None

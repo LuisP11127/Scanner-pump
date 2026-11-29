@@ -196,3 +196,19 @@ def test_precio_scan_y_scan_1d(tmp_path):
                "monedas": [{"mercado": "spot", "simbolo": "XUSDT", "close": close_ana, "precio_scan": close_ana}]}
     assert not P.completar(abierta, cache) and abierta["monedas"][0].get("scan_1d") is None
 
+
+
+def test_precio_minuto_no_acepta_velas_lejanas():
+    minuto = T0 + 26 * P.MINUTO_MS
+
+    class Cliente:
+        def __init__(self, abre):
+            self.abre = abre
+
+        def klines(self, simbolo, interval, limit, start_time=None, end_time=None):
+            return [[self.abre, "1.5", "0", "0", "0", "0"]] if self.abre is not None else []
+
+    assert P._precio_minuto(Cliente(minuto), "XUSDT", minuto + 2_000) == 1.5
+    assert P._precio_minuto(Cliente(minuto + 3 * P.MINUTO_MS), "XUSDT", minuto) == 1.5  # par con poco volumen
+    assert P._precio_minuto(Cliente(minuto + 3 * 3600_000), "XUSDT", minuto) is None  # horas después: sin dato
+    assert P._precio_minuto(Cliente(None), "XUSDT", minuto) is None
