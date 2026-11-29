@@ -66,6 +66,8 @@ jobs:
           python -m scanner_pump.prediccion "${args[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Predecir 1D (LightGBM)
+        # Si la Predicción 1D falla, la Predicción de 10 días ya calculada se guarda igual.
+        continue-on-error: true
         shell: bash
         run: |
           args=(--sin-actualizar-cache)
