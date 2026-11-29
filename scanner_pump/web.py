@@ -5,6 +5,7 @@
     python -m scanner_pump.web site --bstocks                         # y site/bstocks.json (acciones tokenizadas)
     python -m scanner_pump.web site --listados datos/listados.json    # y site/listados.json (fechas de listado)
     python -m scanner_pump.web site --prediccion datos/prediccion     # y site/prediccion/ (pestaña Predicción)
+    python -m scanner_pump.web site --prediccion-1d datos/prediccion_1d  # y site/prediccion_1d/ (pestaña Predicción 1D)
 """
 
 from __future__ import annotations
@@ -74,6 +75,47 @@ def write_predictions(source: Path, dest: Path, generated: str) -> None:
     print(f"{len(days)} días de predicción en {dest}")
 
 
+def write_predictions_1d(source: Path, dest: Path, generated: str) -> None:
+    """Publica la pestaña Predicción 1D (LightGBM): un JSON por día más indice.json con rendimiento acumulado."""
+    from .prediccion_1d import VERSION as PRED1D_VERSION, en_vivo_1d, resumen_dia_1d
+
+    days = []
+    for path in sorted(source.glob("*.json")):
+        if not DAY_RE.fullmatch(path.stem):
+            continue
+        try:
+            day = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if day.get("version") != PRED1D_VERSION:
+            continue
+        days.append(day)
+        dest.mkdir(parents=True, exist_ok=True)
+        write_json(dest / path.name, day)
+    if not days:
+        print(f"Aviso: no hay predicciones 1D en {source}.")
+        return
+    try:
+        test = json.loads((source / "prueba.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        test = None
+    days.sort(key=lambda d: d.get("escaneo_utc") or d["fecha"], reverse=True)
+    index = {
+        "generado": generated, "prueba": test,
+        "en_vivo": {
+            "reales": en_vivo_1d([d for d in days if not reconstruida(d)]),
+            "reconstruidas": en_vivo_1d([d for d in days if reconstruida(d)]),
+        },
+        "dias": [{
+            "fecha": d["fecha"], "escaneo_utc": d.get("escaneo_utc"), "calculada": d.get("calculada"),
+            "reconstruida": reconstruida(d), "evaluadas": d.get("evaluadas", 0),
+            "monedas": len(d.get("monedas", [])), "top5": resumen_dia_1d(d), "base": d.get("base"),
+        } for d in days],
+    }
+    write_json(dest / "indice.json", index)
+    print(f"{len(days)} días de predicción 1D en {dest}")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scanner_pump.web", description=__doc__.splitlines()[0])
     parser.add_argument("carpeta", nargs="?", default="site", help="carpeta de salida (por defecto: site)")
@@ -82,6 +124,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--bstocks", action="store_true", help="escribir también bstocks.json")
     parser.add_argument("--prediccion", metavar="CARPETA",
                         help="publicar las predicciones de CARPETA (datos/prediccion) en prediccion/")
+    parser.add_argument("--prediccion-1d", metavar="CARPETA",
+                        help="publicar las predicciones 1D de CARPETA (datos/prediccion_1d) en prediccion_1d/")
     parser.add_argument("--listados", metavar="ARCHIVO",
                         help="publicar las fechas de listado de ARCHIVO (datos/listados.json) como listados.json")
     args = parser.parse_args(argv)
@@ -104,6 +148,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"Aviso: {args.listados} no existe o está vacío; la web buscará las fechas de listado en Binance.")
     if args.prediccion:
         write_predictions(Path(args.prediccion), out / "prediccion", generated)
+    if args.prediccion_1d:
+        write_predictions_1d(Path(args.prediccion_1d), out / "prediccion_1d", generated)
     if args.bstocks:
         try:
             symbols = stock_symbols()

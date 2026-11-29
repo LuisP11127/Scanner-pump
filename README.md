@@ -28,10 +28,10 @@ que el scanner toma **la última vela completa: la del 1 de octubre**. Si esa ve
 **fecha de análisis** es la vela anterior, **30 de septiembre**: el día que conviene estudiar para ver qué
 anunciaba la explosión.
 
-## La web: Escáner, Monedas listadas 2026, Seguimiento y Predicción
+## La web: Escáner, Monedas listadas 2026, Seguimiento, Predicción y Predicción 1D
 
-`python -m scanner_pump.web site` genera la página 🚀 (la publica sola el workflow **Web**). Tiene cuatro
-pestañas: **Escáner**, **Monedas listadas 2026**, **Seguimiento** y **Predicción**. Las peticiones a Binance salen desde tu
+`python -m scanner_pump.web site` genera la página 🚀 (la publica sola el workflow **Web**). Tiene cinco
+pestañas: **Escáner**, **Monedas listadas 2026**, **Seguimiento**, **Predicción** y **Predicción 1D**. Las peticiones a Binance salen desde tu
 navegador, así que no hace falta ningún servidor.
 
 **Gráficos con todo el historial.** Cada gráfico pide a Binance el máximo de velas por petición (1000) y, al
@@ -156,13 +156,31 @@ Cómo se calcula (`python -m scanner_pump.prediccion`, workflow **Predicción**;
   al día siguiente el 48 % (media 18 %) y llegaron a +50 % el 11,4 % (media 3,8 %). No es una garantía: la mayoría
   de las monedas de la lista no acierta.
 
+### Predicción 1D
+
+Apartado separado optimizado para **operaciones de 1 día** (`python -m scanner_pump.prediccion_1d`; se guarda en
+`datos/prediccion_1d/AAAA-MM-DD.json`), sin alterar la pestaña **Predicción** (k-NN a 10 días):
+
+- **Modelo (LightGBM 1D):** re-entrenado walk-forward sin mirar el futuro sobre la misma caché de velas de 2H. Combina
+  las 108 variables de la huella multitemporal con 26 variables adicionales (vela diaria de análisis, volumen absoluto
+  en USDT, aceleración/compresión de volumen y volatilidad, fuerza relativa frente a BTC, régimen de BTC, distancia a
+  máximos/mínimos de 30 días, antigüedad del par y mercado) para estimar qué monedas tienen más probabilidad de
+  **cerrar +10 % o más al día siguiente**.
+- **Deduplicación normalizada:** agrupa contratos equivalentes (`DODOX`/`DODO`, `1000PEPE`/`PEPE`) para no ocupar dos
+  puestos en el Top 5 ni duplicar eventos en entrenamiento.
+- **Explicabilidad («Se parece a»):** un índice k-NN auxiliar sobre las 108 variables de la huella muestra 3 casos
+  históricos parecidos que cerraron ≥ +10 % en 1 día.
+- **Columnas de seguimiento 1D:** **Máx día sig.** (pico intradía de ese día) y **Desde el escaneo** (retorno real de
+  1 día desde `calculada` hasta el cierre `00:00 UTC`, en vivo durante el día y congelada al cierre; ✓ si cerró ≥ +10 %).
+  Arriba muestra el rendimiento acumulado del Top 5 (aciertos, media 1D y cartera compuesta neta de $1,000).
+
 ## GitHub Actions
 
 | Workflow | Cuándo | Qué hace |
 |---|---|---|
 | **Escaneo diario** (`escaneo-diario.yml`) | Cada día a las 00:07 UTC (19:07 hora Lima), justo después del cierre de la vela. También a mano. | Escanea la última vela completa y guarda las explosiones en `datos/seguimiento/`. Actualiza las fechas de listado en `datos/listados.json` (solo los pares nuevos). Deja el informe con los gráficos en **Artifacts → scanner-pump** y la tabla en el resumen. |
-| **Predicción** (`prediccion.yml`) | Cada día a las 00:25 UTC, lanzado por el Worker de Cloudflare `reloj-scanner-pump` (ver abajo), y tras cada escaneo diario. También a mano (se pueden elegir velas de análisis o repetir la prueba). | Pone al día las velas de 2H de todos los pares (en la caché de Actions, no en el repositorio; la primera vez descarga desde 2022, hasta unos 35 minutos), busca las monedas que aún no explotaron con huella de vela de análisis, guarda `datos/prediccion/` y añade lo que ya se sabe de las anteriores (vela siguiente y máximo a 10 días). |
-| **Web** (`web.yml`) | Tras cada escaneo diario, cada predicción y cada cambio en `main`. | Publica la web en GitHub Pages con todo el seguimiento (`seguimiento.json`), las fechas de listado (`listados.json`) y las predicciones (`prediccion/`). |
+| **Predicción** (`prediccion.yml`) | Cada día a las 00:25 UTC, lanzado por el Worker de Cloudflare `reloj-scanner-pump` (ver abajo), y tras cada escaneo diario. También a mano (se pueden elegir velas de análisis o repetir la prueba). | Pone al día las velas de 2H de todos los pares (en la caché de Actions, no en el repositorio; la primera vez descarga desde 2022, hasta unos 35 minutos), calcula **Predicción** (`datos/prediccion/`) y **Predicción 1D** (`datos/prediccion_1d/`, reutilizando la caché de 2H) y completa los resultados ya conocidos de días anteriores. |
+| **Web** (`web.yml`) | Tras cada escaneo diario, cada predicción y cada cambio en `main`. | Publica la web en GitHub Pages con todo el seguimiento (`seguimiento.json`), las fechas de listado (`listados.json`), las predicciones (`prediccion/`) y las predicciones 1D (`prediccion_1d/`). |
 | **Tests** (`tests.yml`) | En cada pull request y cambio en `main`. | Pasa los tests y comprueba la huella de la librería de gráficos. |
 
 **Reloj de Cloudflare.** GitHub retrasa horas los workflows programados (el de las 00:25 UTC llegaba a correr entre
