@@ -140,6 +140,8 @@ body.tracking .scan-only, body.listing .scan-only, body.predicting .scan-only { 
 .pred-like { display: inline-block; margin: 0 6px 0 0; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .pred-like.up { border-color: var(--up); color: var(--up); }
 .coins td.c-sim { white-space: normal; min-width: 240px; line-height: 1.9; }
+/* En Predicción hay muchas columnas: los títulos largos van en dos líneas para que la tabla quepa en la tarjeta. */
+.coins.pred th { white-space: normal; vertical-align: bottom; }
 .pred-stats { padding: 4px 14px 14px; display: grid; gap: 8px; font-size: 14px; }
 .pred-stats p { margin: 0; }
 .day-head > h2 { margin: 0; font: 600 21px/1.15 var(--font-display); letter-spacing: 0.01em; }
@@ -227,9 +229,9 @@ body.tracking .scan-only, body.listing .scan-only, body.predicting .scan-only { 
   .coins td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-family: var(--font-body); font-weight: 400; }
   .coins td:first-child, .coins td:last-child { padding: 0; }  /* sin el margen de escritorio */
   .coins.list tbody tr { grid-template-areas: "coin since" "date expl" "first now"; }
-  .coins.pred tbody tr { grid-template-areas: "coin rank" "like high" "rango cuerpo" "next max" "sim sim"; }
+  .coins.pred tbody tr { grid-template-areas: "coin rank" "like high" "rango cuerpo" "next scan" "max max" "sim sim"; }
   .coins .c-rank { grid-area: rank; } .coins .c-rank::before { content: "#"; } .coins .c-score { grid-area: score; text-align: left; } .coins .c-max { grid-area: max; }
-  .coins .c-like { grid-area: like; text-align: left; } .coins .c-next { grid-area: next; text-align: left; } .coins .c-sim { grid-area: sim; white-space: normal; overflow: visible; }
+  .coins .c-like { grid-area: like; text-align: left; } .coins .c-next { grid-area: next; text-align: left; } .coins .c-scan { grid-area: scan; } .coins .c-sim { grid-area: sim; white-space: normal; overflow: visible; }
   .coins .c-date { grid-area: date; }
   .coins .c-expl { grid-area: expl; text-align: right; white-space: normal; overflow: visible; }
   .coins .c-first { grid-area: first; text-align: left; }
@@ -1099,7 +1101,13 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
     const parts = [
       ...(it.pred ? [
         h("span", { class: "tf-tag ana", text: "Vela de análisis " + shortDate(it.fecha), title: "Abre el " + fmtDateTime(it.apertura) + " (" + ZONA.nombre + "); aún no había explotado" }),
-        h("span", null, "Día siguiente ", it.manana == null ? h("b", { text: "—" }) : h("b", { class: it.manana >= 10 ? "up" : "", text: fmtPct(it.manana) + (it.manana >= 10 ? " explotó" : "") }))]
+        h("span", null, "Día siguiente ", it.manana == null ? h("b", { text: "—" }) : h("b", { class: it.manana >= 10 ? "up" : "", text: fmtPct(it.manana) + (it.manana >= 10 ? " explotó" : "") })),
+        it.scan_1d != null
+          ? h("span", { title: "Variación de 1 día: desde el escaneo hasta el cierre de la vela siguiente" }, "Desde el escaneo ", h("b", { class: it.scan_1d >= 0 ? "up" : "down", text: fmtPct(it.scan_1d) }))
+          : (it.precio_scan && now != null && Date.now() < it.apertura + 2 * DAY
+            ? h("span", { title: "Variación en vivo desde el escaneo (se congela al cierre de la vela siguiente)" }, "Desde el escaneo ",
+                h("b", { class: now >= it.precio_scan ? "up" : "down", text: fmtPct((now / it.precio_scan - 1) * 100) }))
+            : null)]
       : [
         h("span", { class: "tf-tag hot", text: "Vela " + shortDate(it.fecha), title: "Vela de la explosión: abre el " + fmtDateTime(it.apertura) + " (" + ZONA.nombre + ")" }),
         h("span", { class: "tf-tag ana", text: "Análisis " + shortDate(it.fecha_analisis), title: "Fecha de análisis: la vela anterior a la explosión" }),
@@ -2491,8 +2499,8 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
       "(su vela subió menos de 10 % de mínimo a máximo) y se buscan las que tienen la huella de una vela de análisis: velas de 2H, 4H, 8H y 12H " +
       "(forma del precio, volumen, volatilidad y fractales de 5 velas) parecidas a las que tenían, el día antes de explotar, las monedas que " +
       "desde la explosión subieron +50 %. «Parecidas que acertaron»: de las 100 situaciones pasadas más parecidas " +
-      "(también las que no), qué parte hizo eso. Cada predicción queda aquí para ver si acertó: si al día siguiente explotó (vela de +10 %) y si " +
-      "desde ahí llegó a +50 % en 10 días (✓). " +
+      "(también las que no), qué parte hizo eso. Cada predicción queda aquí para ver si acertó: si al día siguiente explotó (vela de +10 %), " +
+      "su variación de 1 día «Desde el escaneo» (del precio al publicarse hasta el cierre de esa vela) y si desde ahí llegó a +50 % en 10 días (✓). " +
       "Pulsa una moneda para ver su gráfico.";
     body.textContent = "";
     body.append(predAciertoCard(indice), ...indice.dias.map(predDayCard), predStatsCard(indice));
@@ -2578,6 +2586,9 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
       return card;
     }
     const enCurso = now < fin && !(r.de_10d >= 5);
+    const calcMs = dia.calculada ? Date.parse(dia.calculada) : null;
+    const esRecon = Boolean(entry.reconstruida);
+    const dia1EnCurso = now < escaneo + DAY;
     const table = h("table", { class: "coins pred" });
     table.append(h("thead", null, h("tr", null,
       h("th", { class: "r", text: "#" }),
@@ -2587,6 +2598,7 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
       h("th", { class: "r", text: "Apert→Cierre", title: "Vela de análisis: de apertura a cierre" }),
       h("th", { text: "Se parece a", title: "Tres situaciones pasadas parecidas que acertaron, con su vela de análisis y cuánto subieron en 10 días desde la explosión" }),
       h("th", { class: "r", text: "Día siguiente", title: "La vela siguiente, de mínimo a máximo: explotó si llegó a +10 %" }),
+      h("th", { class: "r", text: "Desde el escaneo", title: "Variación de 1 día: desde el precio al publicarse el escaneo hasta el cierre de la vela siguiente (00:00 UTC / 19:00 hora Lima). En vivo durante ese día y fija al cierre" }),
       h("th", { class: "r", text: enCurso ? "Máx después" : "Máx en 10 días", title: "Precio más alto desde el cierre de la vela de análisis (cuando empieza la explosión); acierta (✓) si explotó al día siguiente y llega a +50 %" }),
       enCurso ? h("th", { class: "r", text: "Desde el cierre", title: "Variación del precio actual respecto al cierre de la vela de análisis" }) : null)));
     const tbody = h("tbody");
@@ -2608,8 +2620,29 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
       }
       const sig = c.manana;
       const nextCell = h("td", { class: "r num c-next " + (sig == null ? "miss" : sig >= EXPLOTA ? "hit" : ""), "data-label": "Día siguiente",
-        title: sig == null ? (now < escaneo + DAY ? "La vela siguiente aún no cierra" : "Se sabe con la próxima actualización") : sig >= EXPLOTA ? "Explotó: vela de +10 % o más" : "No explotó",
-        text: sig == null ? (now < escaneo + DAY ? "en curso" : "—") : fmtPct(sig) + (sig >= EXPLOTA ? " ✓" : "") });
+        title: sig == null ? (dia1EnCurso ? "La vela siguiente aún no cierra" : "Se sabe con la próxima actualización") : sig >= EXPLOTA ? "Explotó: vela de +10 % o más" : "No explotó",
+        text: sig == null ? (dia1EnCurso ? "en curso" : "—") : fmtPct(sig) + (sig >= EXPLOTA ? " ✓" : "") });
+      // Misma base que el backend: el precio al publicar; en las reconstruidas, el cierre de la vela de análisis.
+      const baseScan = c.precio_scan || (esRecon ? c.close : null);
+      let scanCell;
+      if (c.scan_1d != null) {
+        const tip = !esRecon && c.precio_scan && calcMs
+          ? "Del escaneo (" + limaHora(calcMs) + ", " + fmtPrice(c.precio_scan) + ") al cierre del día siguiente (" + limaHora(escaneo + DAY) + ")"
+          : "Reconstruida: del cierre de la vela de análisis (" + fmtPrice(baseScan) + ") al cierre del día siguiente (" + limaHora(escaneo + DAY) + ")";
+        scanCell = h("td", { class: "r num c-scan " + (c.scan_1d >= 0 ? "up" : "down"), "data-label": "Desde el escaneo",
+          title: tip, text: fmtPct(c.scan_1d) });
+      } else if (dia1EnCurso) {
+        const scanLive = c.ahora != null && baseScan ? (c.ahora / baseScan - 1) * 100 : null;
+        const tip = scanLive == null
+          ? "En curso hasta el " + limaHora(escaneo + DAY)
+          : "En vivo: precio actual " + fmtPrice(c.ahora) + " frente al escaneo (" + (calcMs ? limaHora(calcMs) + ", " : "") + fmtPrice(baseScan) + "). Se congela el " + limaHora(escaneo + DAY);
+        scanCell = h("td", { class: "r num c-scan " + (scanLive == null ? "miss" : scanLive >= 0 ? "up" : "down"), "data-label": "Desde el escaneo", title: tip },
+          scanLive == null ? "en curso" : fmtPct(scanLive),
+          scanLive == null ? null : h("small", { class: "when", text: "en curso" }));
+      } else {
+        scanCell = h("td", { class: "r num c-scan miss", "data-label": "Desde el escaneo",
+          title: "El día siguiente ya cerró; se fija con la próxima actualización", text: "—" });
+      }
       const desde = c.ahora != null && c.close ? (c.ahora / c.close - 1) * 100 : null;
       const tr = h("tr", { tabindex: "0", title: "Ver el gráfico de " + c.simbolo, "data-key": rangeKey(c) },
         h("td", { class: "r num c-rank", text: String(i + 1) }),
@@ -2620,6 +2653,7 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
         h("td", { class: "r num c-cuerpo " + (c.pct_cuerpo >= 0 ? "up" : "down"), "data-label": "Apert→Cierre", text: fmtPct(c.pct_cuerpo) }),
         h("td", { class: "c-sim", "data-label": "Se parece a" }, ...parecidas),
         nextCell,
+        scanCell,
         maxCell,
         enCurso ? h("td", { class: "r num c-max " + (desde == null ? "" : desde >= 0 ? "up" : "down"), "data-label": "Desde el cierre",
           title: c.ahora == null ? "Sin precio actual" : "Precio actual " + fmtPrice(c.ahora) + " frente al cierre " + fmtPrice(c.close) },

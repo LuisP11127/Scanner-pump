@@ -38,6 +38,8 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+MINUTO_MS = 60_000
+TOLERANCIA_PRECIO_MS = 5 * 60_000  # la vela de 1m del precio al publicar puede estar como mucho a 5 minutos
 PASO_2H = 2 * 3600 * 1000
 DIA_MS = 86_400_000
 TEMPORALIDADES = {"2h": 1, "4h": 2, "8h": 4, "12h": 6}  # cuántas velas de 2H forman una
@@ -406,21 +408,96 @@ def predecir(carpeta: Path, dia: int, rejilla: Rejilla, ahora: Optional[int] = N
     return out
 
 
-def completar(prediccion: dict, carpeta: Path) -> bool:
-    """Añade lo que ya se sabe de cada moneda (vela siguiente y máximo a 10 días) y, cuando se sabe, la media de
-    todas las monedas que no habían explotado ese día. Devuelve si cambió algo."""
+def _cierre_manana(t: np.ndarray, v: np.ndarray, dia: int) -> Optional[float]:
+    """Precio de cierre de la vela diaria siguiente a ``dia`` (00:00 UTC del día +1), si ya cerró en la caché."""
+    if not len(t) or int(t[-1]) + PASO_2H < dia + DIA_MS:
+        return None
+    m = v[int(np.searchsorted(t, dia)):int(np.searchsorted(t, dia + DIA_MS))]
+    return float(m[-1, 3]) if len(m) and float(m[-1, 3]) > 0 else None
+
+
+def _precio_minuto(cliente, simbolo: str, instante_ms: int) -> Optional[float]:
+    """Precio (apertura de la vela de 1m) en ``instante_ms``; ``None`` si Binance no tiene una vela de 1m a menos de
+    ``TOLERANCIA_PRECIO_MS`` (par sin operaciones en ese momento): mejor sin dato que con un precio de horas después."""
+    minuto = (instante_ms // MINUTO_MS) * MINUTO_MS
+    k = cliente.klines(simbolo, "1m", 1, start_time=minuto)
+    if not k:
+        k = cliente.klines(simbolo, "1m", 1, start_time=minuto - MINUTO_MS)
+    if not k or abs(int(k[0][0]) - minuto) > TOLERANCIA_PRECIO_MS:
+        return None
+    p = float(k[0][1])
+    return p if p > 0 else None
+
+
+def rellenar_precio_scan(prediccion: dict, clientes: Optional[dict] = None, hilos: int = 8) -> bool:
+    """Guarda en cada moneda el precio en el momento de publicación (``calculada``, vela de 1m) para medir
+    ``scan_1d`` (1 día hasta el cierre 00:00 UTC). En predicciones reconstruidas usa el cierre de la vela de análisis."""
+    pendientes = [c for c in prediccion.get("monedas", []) if c.get("precio_scan") is None]
+    if not pendientes:
+        return False
     dia = int(datetime.fromisoformat(prediccion["escaneo_utc"].replace("Z", "+00:00")).timestamp() * 1000)
+    calc_str = prediccion.get("calculada")
+    calc = int(datetime.fromisoformat(calc_str.replace("Z", "+00:00")).timestamp() * 1000) if calc_str else None
+    en_dia = calc is not None and not reconstruida(prediccion) and dia <= calc < dia + DIA_MS
+    cambio = False
+    if not en_dia:
+        for c in pendientes:
+            if c.get("close") and c["close"] > 0:
+                c["precio_scan"] = c["close"]
+                cambio = True
+        return cambio
+
+    from .binance import MARKETS, BinanceClient, BinanceError
+
+    clientes = {} if clientes is None else clientes
+    por_mercado = {c["mercado"] for c in pendientes if c["mercado"] in MARKETS}
+    for key in por_mercado:
+        if key not in clientes:
+            clientes[key] = BinanceClient(MARKETS[key])
+
+    def uno(c):
+        cliente = clientes.get(c["mercado"])
+        if cliente is None:
+            return None
+        try:
+            return _precio_minuto(cliente, c["simbolo"], calc)
+        except BinanceError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=hilos) as pool:
+        precios = list(pool.map(uno, pendientes))
+    for c, p in zip(pendientes, precios):
+        if p is not None:
+            c["precio_scan"] = p
+            cambio = True
+    return cambio
+
+
+def completar(prediccion: dict, carpeta: Path) -> bool:
+    """Añade lo que ya se sabe de cada moneda (vela siguiente, variación de 1 día desde el escaneo y máximo a 10
+    días) y, cuando se sabe, la media de todas las monedas que no habían explotado ese día. Devuelve si cambió algo."""
+    dia = int(datetime.fromisoformat(prediccion["escaneo_utc"].replace("Z", "+00:00")).timestamp() * 1000)
+    es_recon = reconstruida(prediccion)
     cambio = False
     for c in prediccion.get("monedas", []):
-        if c.get("max_despues") is not None:
+        if c.get("max_despues") is not None and c.get("scan_1d") is not None:
             continue
         t, v = leer_cache(carpeta / c["mercado"] / f"{c['simbolo']}.npz")
-        a = vela_analisis(t, v.astype(np.float64), dia) if len(t) else None
+        vf = v.astype(np.float64) if len(t) else v
+        a = vela_analisis(t, vf, dia) if len(t) else None
         if a:
             for k in ("manana", "max_despues"):
                 if a[k] is not None and c.get(k) != a[k]:
                     c[k] = a[k]
                     cambio = True
+        if c.get("scan_1d") is None and len(t):
+            cierre = _cierre_manana(t, vf, dia)
+            base_scan = c.get("precio_scan") or (c.get("close") if es_recon else None)
+            if cierre is not None and base_scan:
+                c["scan_1d"] = round((cierre / float(base_scan) - 1) * 100, 2)
+                if c.get("precio_scan") is None:
+                    c["precio_scan"] = base_scan
+                cambio = True
     base = prediccion.get("base") or {}
     if base.get("llegaron") is None:
         nueva = media_del_dia(carpeta, dia)
@@ -592,15 +669,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         dias = [_dia_de(f) for f in args.fecha]
     else:  # la última y las que falten de los 5 días anteriores (si el workflow no corrió)
         dias = [d for d in range(ultimo - 5 * DIA_MS, ultimo + 1, DIA_MS) if etiqueta(d) not in hechas]
+    clientes: dict = {}
     for dia in dias:
         pred = predecir(args.cache, dia, rejilla, ahora)
+        if not args.sin_actualizar:
+            rellenar_precio_scan(pred, clientes)
         completar(pred, args.cache)
         _escribir_json(args.salida / f"{pred['fecha']}.json", pred)
         hechas[pred["fecha"]] = pred
         print(f"Predicción del {_iso(dia)[:10]} (vela de análisis del {pred['fecha']}): {pred['evaluadas']} monedas sin "
               f"explotar; primeras: {', '.join(c['simbolo'] for c in pred['monedas'][:5])}")
     for fecha, pred in hechas.items():  # lo que ya se sabe de las anteriores
-        if completar(pred, args.cache):
+        cambio = False if args.sin_actualizar else rellenar_precio_scan(pred, clientes)
+        if completar(pred, args.cache) or cambio:
             _escribir_json(args.salida / f"{fecha}.json", pred)
     if args.probar:
         res = probar(rejilla)
