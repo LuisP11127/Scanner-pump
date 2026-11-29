@@ -230,6 +230,7 @@ body.tracking .scan-only, body.listing .scan-only, body.predicting .scan-only { 
   .coins td:first-child, .coins td:last-child { padding: 0; }  /* sin el margen de escritorio */
   .coins.list tbody tr { grid-template-areas: "coin since" "date expl" "first now"; }
   .coins.pred tbody tr { grid-template-areas: "coin rank" "like high" "rango cuerpo" "next scan" "max max" "sim sim"; }
+  .coins.pred1d tbody tr { grid-template-areas: "coin rank" "like high" "rango cuerpo" "scan scan" "sim sim"; }
   .coins .c-rank { grid-area: rank; } .coins .c-rank::before { content: "#"; } .coins .c-score { grid-area: score; text-align: left; } .coins .c-max { grid-area: max; }
   .coins .c-like { grid-area: like; text-align: left; } .coins .c-next { grid-area: next; text-align: left; } .coins .c-scan { grid-area: scan; } .coins .c-sim { grid-area: sim; white-space: normal; overflow: visible; }
   .coins .c-date { grid-area: date; }
@@ -283,6 +284,7 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
       <button type="button" data-view="list" aria-pressed="false">Monedas listadas 2026</button>
       <button type="button" data-view="track" aria-pressed="false">Seguimiento</button>
       <button type="button" data-view="pred" aria-pressed="false">Predicción</button>
+      <button type="button" data-view="pred1d" aria-pressed="false">Predicción 1D</button>
     </nav>
     <dl class="meta scan-only" id="meta"></dl>
     <button class="btn scan-only" id="load" type="button">
@@ -426,6 +428,15 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
     </div>
     <p class="gh-note" id="pred-note"></p>
     <div class="days" id="pred-body"></div>
+  </section>
+
+  <section class="track" id="view-pred1d" aria-label="Predicción 1D" hidden>
+    <div class="track-bar">
+      <button class="btn" id="pred1d-refresh" type="button">Actualizar precios</button>
+      <span class="scan-status" id="pred1d-status" aria-live="polite"></span>
+    </div>
+    <p class="gh-note" id="pred1d-note"></p>
+    <div class="days" id="pred1d-body"></div>
   </section>
 
   <footer class="foot">
@@ -1899,6 +1910,7 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
           if (!rangeActive.size && !rangeWanted.size) {  // cola terminada: se guarda ya
             saveRanges();
             if (!$("view-pred").hidden) renderPrediccion();  // los aciertos «por ahora» de cada predicción
+            if (!$("view-pred1d").hidden) renderPrediccion1d();
           }
           else { clearTimeout(rangeSaveTimer); rangeSaveTimer = setTimeout(saveRanges, 1000); }
           pumpRanges();
@@ -1948,7 +1960,7 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
     return td;
   }
   function showRange(key) {
-    for (const tr of document.querySelectorAll("#track-days tr[data-key], #pred-body tr[data-key]")) {
+    for (const tr of document.querySelectorAll("#track-days tr[data-key], #pred-body tr[data-key], #pred1d-body tr[data-key]")) {
       if (tr.dataset.key !== key || !tr._coin) continue;
       fillRange(tr.querySelector(".c-low"), tr._coin, "low");
       fillRange(tr.querySelector(".c-high"), tr._coin, "high");
@@ -2697,17 +2709,245 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
   }
   $("pred-refresh").addEventListener("click", refreshPredPrices);
 
-  const VIEW_HASH = { scan: "", list: "listadas", track: "seguimiento", pred: "prediccion" };
+  // ---------- predicción 1D (LightGBM optimizado para subidas de 1 día + explicabilidad k-NN) ----------
+  const pred1d = { indice: null, dias: {}, abiertos: null, todas: new Set(), cargando: null };
+  const FMT_USD = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtUsd = (v) => (v == null || !isFinite(v) ? "—" : "$" + FMT_USD.format(v));
+  function loadPred1dIndice() {
+    if (!pred1d.cargando) {
+      pred1d.cargando = fetch("prediccion_1d/indice.json?t=" + Date.now(), { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        .then((indice) => { pred1d.indice = indice; });
+    }
+    return pred1d.cargando;
+  }
+  function loadPred1dDia(fecha) {
+    if (fecha in pred1d.dias) return Promise.resolve(pred1d.dias[fecha]);
+    return fetch("prediccion_1d/" + fecha + ".json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      .then((d) => {
+        if (d) for (const c of d.monedas) { c.pred = true; c.pred1d = true; }
+        return (pred1d.dias[fecha] = d);
+      });
+  }
+  async function renderPrediccion1d() {
+    const status = $("pred1d-status"), body = $("pred1d-body");
+    if (!pred1d.indice) {
+      status.textContent = "Cargando la predicción 1D…";
+      await loadPred1dIndice();
+    }
+    const indice = pred1d.indice;
+    if (!indice || !indice.dias.length) {
+      status.textContent = "";
+      body.textContent = "";
+      body.append(h("div", { class: "empty", text: "Todavía no hay predicciones 1D. Las calcula cada día el workflow «Predicción» al cierre de la vela." }));
+      return;
+    }
+    if (!pred1d.abiertos) pred1d.abiertos = new Set([indice.dias[0].fecha]);
+    const faltan = indice.dias.filter((d) => pred1d.abiertos.has(d.fecha) && !(d.fecha in pred1d.dias));
+    if (faltan.length) {
+      status.textContent = "Cargando la predicción 1D…";
+      await Promise.all(faltan.map((d) => loadPred1dDia(d.fecha)));
+    }
+    if ($("view-pred1d").hidden) return;
+    if (faltan.length) status.textContent = "";
+    $("pred1d-note").textContent = "Apartado optimizado para operaciones de 1 día: cada día al cierre de la vela (19:00 hora Lima), LightGBM evalúa " +
+      "todas las monedas que aún no explotaron combinando la huella multitemporal (2H, 4H, 8H y 12H) con volumen absoluto, compresión de volatilidad, " +
+      "edad de listado y fuerza relativa frente a BTC para ordenar las que más probabilidad tienen de cerrar +10 % o más al día siguiente. " +
+      "«Se parece a» muestra 3 casos históricos parecidos (k-NN) que hicieron eso. «Desde el escaneo» mide el retorno real de 1 día desde la publicación " +
+      "hasta el cierre (00:00 UTC); ✓ si cerró ≥ +10 %. Pulsa una moneda para ver su gráfico.";
+    body.textContent = "";
+    body.append(pred1dAciertoCard(indice), ...indice.dias.map(pred1dDayCard), pred1dStatsCard(indice));
+  }
+  function togglePred1dDia(fecha) {
+    if (pred1d.abiertos.has(fecha)) pred1d.abiertos.delete(fecha);
+    else pred1d.abiertos.add(fecha);
+    renderPrediccion1d();
+  }
+  function pred1dAciertoCard(indice) {
+    const box = h("div", { class: "pred-stats" });
+    const linea = (titulo, r, vacio) => {
+      if (!r || !r.de) return h("p", null, h("b", { text: titulo }), " " + vacio);
+      const capPct = r.cap_1000_neto != null ? (r.cap_1000_neto / 1000 - 1) * 100 : null;
+      return h("p", null, h("b", { text: titulo }), " de las 5 primeras de cada día, ",
+        h("b", { class: "up", text: deN(r.acertaron, r.de) }), " cerraron ≥ +10 % en 1 día" +
+          (r.base_acertaron != null ? " (media del mercado: " + pctEntero(r.base_acertaron) + ")" : "") +
+          " y " + deN(r.verdes, r.de) + " cerraron en verde. Retorno medio 1D: ",
+        h("b", { class: r.media_1d >= 0 ? "up" : "down", text: fmtPct(r.media_1d) }),
+        r.cap_1000_neto != null ? h("span", null, " (cartera compuesta neta de $1,000: ",
+          h("b", { class: capPct >= 0 ? "up" : "down", text: fmtUsd(r.cap_1000_neto) + " / " + fmtPct(capPct) }), ")") : null,
+        ". " + r.dias + (r.dias === 1 ? " día medido." : " días medidos."));
+    };
+    const reales = indice.en_vivo && indice.en_vivo.reales, recon = indice.en_vivo && indice.en_vivo.reconstruidas;
+    const primera = indice.dias.filter((d) => !d.reconstruida).slice(-1)[0];
+    box.append(linea("Predicciones del día:", reales, primera
+      ? "todavía sin cierre: la primera (" + fechaDMA(primera.fecha) + ") cierra el " + limaHora(predEscaneo(primera) + DAY) + "."
+      : "todavía ninguna."));
+    if (recon && recon.de) {
+      box.append(linea("Reconstruidas:", recon, ""),
+        h("p", { class: "gh-note", text: "Las reconstruidas se calcularon sin mirar el futuro (re-entrenamiento walk-forward). Sirven como referencia " +
+          "histórica; el rendimiento que vale es el de las predicciones del día. La cartera neta descuenta comisiones estándar de Binance (0,20 % spot / 0,10 % futuros)." }));
+    }
+    return h("article", { class: "day" }, h("header", { class: "day-head" }, h("h2", { text: "Rendimiento 1D (Top 5)" })), box);
+  }
+  function pred1dDayCard(entry) {
+    const escaneo = predEscaneo(entry), now = Date.now(), dia1EnCurso = now < escaneo + DAY;
+    const r = entry.top5 || {}, base = entry.base || {};
+    const open = pred1d.abiertos.has(entry.fecha);
+    const dia = open ? pred1d.dias[entry.fecha] : null;
+    const coins = dia ? dia.monedas : [];
+    const esRecon = Boolean(entry.reconstruida);
+    const calcMs = (dia && dia.calculada ? Date.parse(dia.calculada) : null) || (entry.calculada ? Date.parse(entry.calculada) : null);
+    for (const c of coins) {
+      const precios = track.prices[c.mercado], q = precios ? precios.get(c.simbolo) : null;
+      c.ahora = q == null || !dia1EnCurso ? null : q;
+    }
+    const todas = pred1d.todas.has(entry.fecha);
+    const visibles = todas ? coins : coins.slice(0, PRED_TOP);
+    if (dia1EnCurso && now > escaneo) wantRanges(visibles);
+    const toggle = h("button", { class: "day-toggle", type: "button", "aria-expanded": String(open) });
+    toggle.innerHTML = ICON_CHEVRON;
+    toggle.append(h("h2", { text: "Predicción 1D del " + fechaDMA(entry.fecha) }));
+    toggle.addEventListener("click", () => togglePred1dDia(entry.fecha));
+    const estado = [];
+    if (r.de) {
+      estado.push(h("span", null, "Cerraron ≥ +10 %: ", h("b", { class: r.acertaron ? "up" : "", text: r.acertaron + " de " + r.de }),
+        base.acertaron != null ? " (media " + pctEntero(base.acertaron) + ")" : ""));
+      if (r.media_1d != null) {
+        estado.push(h("span", null, "Media Top 5 (1D): ", h("b", { class: r.media_1d >= 0 ? "up" : "down", text: fmtPct(r.media_1d) })));
+      }
+    } else if (dia1EnCurso) {
+      estado.push(h("span", null, "Cierre 1D: se congela el ", h("b", { text: limaHora(escaneo + DAY) })));
+    } else {
+      estado.push(h("span", { text: "El día ya cerró: el resultado llega con la próxima actualización" }));
+    }
+    const pubMs = !esRecon && calcMs && calcMs >= escaneo && calcMs < escaneo + DAY ? calcMs : escaneo;
+    const stats = h("div", { class: "day-stats" },
+      h("span", null, "Vela de análisis del ", h("b", { class: "ana", text: dayTitle(entry.fecha) })),
+      h("span", null, esRecon ? "Calculada al cierre: " : "Publicada: ", h("b", { text: limaHora(pubMs) })),
+      h("span", null, h("b", { text: String(entry.evaluadas) }), " monedas sin explotar revisadas"),
+      ...estado,
+      esRecon ? h("span", { class: "badge", title: "Calculada después, solo con lo que se sabía ese día", text: "Reconstruida" }) : null);
+    const card = h("article", { class: "day" }, h("header", { class: "day-head" }, toggle, stats));
+    if (!open) return card;
+    if (!dia || !coins.length) {
+      card.append(h("p", { class: "gh-note", style: "padding: 0 14px 12px", text: dia ? "Ninguna moneda." : "No se pudo cargar esta predicción 1D." }));
+      return card;
+    }
+    const table = h("table", { class: "coins pred pred1d" });
+    table.append(h("thead", null, h("tr", null,
+      h("th", { class: "r", text: "#" }),
+      h("th", { text: "Moneda" }),
+      h("th", { class: "r", text: "Señal 1D (≥+10%)", title: "Puntuación de LightGBM para cerrar con subida real de +10 % o más al día siguiente" }),
+      h("th", { class: "r", text: "Mín→Máx", title: "Vela de análisis: de mínimo a máximo (menos de 10 %: aún no explotó)" }),
+      h("th", { class: "r", text: "Apert→Cierre", title: "Vela de análisis: de apertura a cierre" }),
+      h("th", { text: "Se parece a (subieron ≥+10% en 1D)", title: "Tres situaciones históricas parecidas (k-NN) que cerraron ≥ +10 % al día siguiente" }),
+      h("th", { class: "r", text: "Máx día sig.", title: "Pico intradía respecto al cierre de la vela de análisis durante ese 1 día" }),
+      h("th", { class: "r", text: "Desde el escaneo", title: "Variación real de 1 día: desde el precio al publicarse el escaneo hasta el cierre de la vela siguiente (00:00 UTC / 19:00 hora Lima); ✓ si cerró ≥ +10 %" }))));
+    const tbody = h("tbody");
+    visibles.forEach((c, i) => {
+      const parecidas = (c.vecinas || []).map(([sym, mercado, cierre, ret]) => h("span", { class: "pred-like" + (ret >= 10 ? " up" : ""),
+        title: sym + " (" + (MARKET_NAMES[mercado] || mercado) + "), vela de análisis del " + dayTitle(labelOf(cierre - DAY)) + ": al día siguiente cerró " + fmtPct(ret),
+        text: sym.replace(/USDT$/, "") + " " + shortDate(labelOf(cierre - DAY)) + " " + fmtPct(ret) }));
+      let maxCell;
+      if (c.max_1d != null) {
+        maxCell = h("td", { class: "r num c-high " + (c.max_1d >= 0 ? "up" : "down"), "data-label": "Máx día sig.",
+          title: "Máximo intradía del día siguiente frente al cierre de la vela de análisis", text: fmtPct(c.max_1d) });
+      } else if (dia1EnCurso) {
+        maxCell = rangeCell(c, "high");
+        maxCell.setAttribute("data-label", "Máx día sig.");
+      } else {
+        maxCell = h("td", { class: "r num c-high miss", "data-label": "Máx día sig.", text: "—" });
+      }
+      const baseScan = c.precio_scan != null ? c.precio_scan : (esRecon ? c.close : null);
+      let scanCell;
+      if (c.scan_1d != null) {
+        const hit = c.scan_1d >= EXPLOTA;
+        const tip = !esRecon && c.precio_scan != null && calcMs
+          ? "Del escaneo (" + limaHora(calcMs) + ", " + fmtPrice(c.precio_scan) + ") al cierre del día siguiente (" + limaHora(escaneo + DAY) + ")"
+          : "Reconstruida: del cierre de la vela de análisis (" + fmtPrice(baseScan) + ") al cierre del día siguiente (" + limaHora(escaneo + DAY) + ")";
+        scanCell = h("td", { class: "r num c-scan " + (hit ? "hit" : c.scan_1d >= 0 ? "up" : "down"), "data-label": "Desde el escaneo",
+          title: tip, text: fmtPct(c.scan_1d) + (hit ? " ✓" : "") });
+      } else if (dia1EnCurso) {
+        const scanLive = c.ahora != null && baseScan ? (c.ahora / baseScan - 1) * 100 : null;
+        const tip = scanLive == null
+          ? "En curso hasta el " + limaHora(escaneo + DAY)
+          : "En vivo: precio actual " + fmtPrice(c.ahora) + " frente al escaneo (" + (calcMs ? limaHora(calcMs) + ", " : "") + fmtPrice(baseScan) + "). Se congela el " + limaHora(escaneo + DAY);
+        scanCell = h("td", { class: "r num c-scan " + (scanLive == null ? "miss" : scanLive >= 0 ? "up" : "down"), "data-label": "Desde el escaneo", title: tip },
+          scanLive == null ? "en curso" : fmtPct(scanLive),
+          scanLive == null ? null : h("small", { class: "when", text: "en curso" }));
+      } else {
+        scanCell = h("td", { class: "r num c-scan miss", "data-label": "Desde el escaneo",
+          title: "El día siguiente ya cerró; se fija con la próxima actualización", text: "—" });
+      }
+      const tr = h("tr", { tabindex: "0", title: "Ver el gráfico de " + c.simbolo, "data-key": rangeKey(c) },
+        h("td", { class: "r num c-rank", text: String(i + 1) }),
+        h("td", { class: "c-coin" }, h("span", { class: "coin" }, c.base || c.simbolo, h("small", { text: c.quote ? "/" + c.quote : "" })),
+          h("span", { class: "badge", text: MARKET_NAMES[c.mercado] || c.mercado })),
+        h("td", { class: "r num c-like", "data-label": "Señal 1D", text: pctEntero(c.senal) }),
+        h("td", { class: "r num c-rango", "data-label": "Mín→Máx", text: fmtPct(c.pct_rango) }),
+        h("td", { class: "r num c-cuerpo " + (c.pct_cuerpo >= 0 ? "up" : "down"), "data-label": "Apert→Cierre", text: fmtPct(c.pct_cuerpo) }),
+        h("td", { class: "c-sim", "data-label": "Se parece a" }, ...parecidas),
+        maxCell,
+        scanCell);
+      tr._coin = c;
+      const abrir = () => openTrackedChart(visibles, i);
+      tr.addEventListener("click", abrir);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); abrir(); } });
+      tbody.append(tr);
+    });
+    table.append(tbody);
+    card.append(h("div", { class: "day-body" }, table));
+    if (coins.length > PRED_TOP) {
+      const mas = h("button", { class: "btn small", type: "button", text: todas ? "Ver solo las " + PRED_TOP + " primeras" : "Ver las " + coins.length + " primeras" });
+      mas.addEventListener("click", () => { if (todas) pred1d.todas.delete(entry.fecha); else pred1d.todas.add(entry.fecha); renderPrediccion1d(); });
+      card.append(h("div", { class: "pred-more" }, mas));
+    }
+    return card;
+  }
+  function pred1dStatsCard(indice) {
+    const prueba = indice.prueba;
+    const box = h("div", { class: "pred-stats" });
+    if (prueba && prueba.top5) {
+      const cap = prueba.top5.cap_1000_neto, capPct = cap != null ? (cap / 1000 - 1) * 100 : null;
+      box.append(h("p", null, h("b", { text: "Prueba hacia atrás 1D desde " + prueba.desde.slice(0, 4) }),
+        " (" + prueba.situaciones.toLocaleString("es-ES") + " velas sin explotar, en " + prueba.dias + " días, re-entrenamiento mensual sin mirar el futuro): " +
+        "de las 5 primeras de cada día cerraron ≥ +10 % el ",
+        h("b", { class: "up", text: pctEntero(prueba.top5.acertaron) }), " (media " + pctEntero(prueba.base.acertaron) + "), " +
+        "retorno medio 1D de ", h("b", { class: prueba.top5.media_1d >= 0 ? "up" : "down", text: fmtPct(prueba.top5.media_1d) }),
+        " (media " + fmtPct(prueba.base.media_1d) + ")",
+        cap != null ? h("span", null, ", cartera compuesta neta de $1,000: ",
+          h("b", { class: capPct >= 0 ? "up" : "down", text: fmtUsd(cap) + " (" + fmtPct(capPct) + ")" }),
+          prueba.top5.max_dd_neto != null ? " y caída máxima de " + fmtPct(prueba.top5.max_dd_neto) : "") : null, "."));
+    }
+    box.append(h("p", { class: "gh-note", text: "No es una garantía: aunque concentra varias veces más subidas de +10 % que elegir al azar, más de la mitad " +
+      "de las operaciones individuales cierran en rojo y el rendimiento depende de capturar subidas grandes. Solo cuentan los pares activos hoy en Binance." }));
+    return h("article", { class: "day" }, h("header", { class: "day-head" }, h("h2", { text: "Prueba hacia atrás (1D)" })), box);
+  }
+  function refreshPred1dPrices() {
+    $("pred1d-status").textContent = "Actualizando precios…";
+    return loadPrices(["spot", "futures"]).then((problems) => {
+      if ($("view-pred1d").hidden) return;
+      renderPrediccion1d().then(() => { $("pred1d-status").textContent = problems.length ? "Sin precios: " + problems.join(" ") : "Precios de las " + fmtTime(Date.now()); });
+    });
+  }
+  $("pred1d-refresh").addEventListener("click", refreshPred1dPrices);
+
+  const VIEW_HASH = { scan: "", list: "listadas", track: "seguimiento", pred: "prediccion", pred1d: "prediccion-1d" };
   function viewFromHash() {
-    return location.hash === "#seguimiento" ? "track" : location.hash === "#listadas" ? "list" : location.hash === "#prediccion" ? "pred" : "scan";
+    return location.hash === "#seguimiento" ? "track"
+      : location.hash === "#listadas" ? "list"
+      : location.hash === "#prediccion" ? "pred"
+      : location.hash === "#prediccion-1d" ? "pred1d"
+      : "scan";
   }
   function showView(view) {
     document.body.classList.toggle("tracking", view === "track");
     document.body.classList.toggle("listing", view === "list");
-    document.body.classList.toggle("predicting", view === "pred");
+    document.body.classList.toggle("predicting", view === "pred" || view === "pred1d");
     $("view-track").hidden = view !== "track";
     $("view-list").hidden = view !== "list";
     $("view-pred").hidden = view !== "pred";
+    $("view-pred1d").hidden = view !== "pred1d";
     for (const b of $("views").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
     clearInterval(track.timer);
     track.timer = null;
@@ -2718,6 +2958,9 @@ body.dragging .wrap { outline: 2px dashed var(--accent); outline-offset: -8px; }
     } else if (view === "pred") {
       renderPrediccion().then(refreshPredPrices);
       track.timer = setInterval(() => { if (document.visibilityState === "visible") refreshPredPrices(); }, 60000);
+    } else if (view === "pred1d") {
+      renderPrediccion1d().then(refreshPred1dPrices);
+      track.timer = setInterval(() => { if (document.visibilityState === "visible") refreshPred1dPrices(); }, 60000);
     } else if (view === "list") {
       renderListing();
       const fresh = listing.pares && Date.now() - listing.updated < 30 * 60000;  // si no, se vuelven a pedir los pares nuevos
