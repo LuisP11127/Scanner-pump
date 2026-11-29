@@ -126,6 +126,9 @@ la siguiente aún no ha cerrado. Se ven las 10 primeras (con un botón para ver 
 después:
 
 - **Día siguiente:** la vela siguiente de mínimo a máximo; ✓ si explotó (+10 % o más).
+- **Desde el escaneo:** variación de 1 día desde el precio al publicarse el escaneo (`calculada`, vela de 1m; en
+  reconstruidas, el cierre de la vela de análisis) hasta el cierre de la vela siguiente (00:00 UTC / 19:00 hora Lima).
+  Se muestra en vivo durante ese día y queda congelada al cierre.
 - **Máx después / Máx en 10 días:** el precio más alto desde el cierre de la vela de análisis (cuando empieza la
   explosión), en vivo mientras corren los 10 días; ✓ si **acertó**: explotó al día siguiente y llegó a +50 %.
 - **Tasa de acierto** (arriba): de las 5 primeras de cada día, cuántas **acertaron** (explotaron al día siguiente

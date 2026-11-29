@@ -149,3 +149,50 @@ def test_probar_sin_mirar_el_futuro(tmp_path, monkeypatch):
     res = P.probar(rejilla, desde="2024-01-01")
     assert res["dias"] > 0 and 0 <= res["top5"]["explotaron"] <= 1 and 0 <= res["base"]["llegaron"] <= 1
     assert res["base"]["acertaron"] <= min(res["base"]["llegaron"], res["base"]["explotaron"])
+
+
+def test_precio_scan_y_scan_1d(tmp_path):
+    cache = tmp_path / "cache"
+    t, v = serie(15, explota=10, sube=0.1, semilla=3)
+    (cache / "spot").mkdir(parents=True)
+    np.savez_compressed(cache / "spot" / "XUSDT.npz", t=t, ohlcv=v.astype(np.float32))
+    dia = T0 + 10 * DIA  # cierre de análisis; día 10 es la vela siguiente (sube ~30 %)
+    cierre_manana = float(v[11 * 12 - 1, 3])
+    close_ana = float(v[10 * 12 - 1, 3])
+
+    # 1) Predicción en vivo: toma el precio de la vela de 1m en calculada y congela scan_1d al cierre del día
+    llamadas = []
+
+    class FakeClient:
+        def klines(self, simbolo, interval, limit, start_time=None, end_time=None):
+            llamadas.append((simbolo, interval, limit, start_time))
+            return [[start_time, str(close_ana * 1.05), "0", "0", "0", "0"]]
+
+    calc = dia + 26 * P.MINUTO_MS + 2_000  # 00:26:02 UTC
+    vivo = {"version": P.VERSION, "fecha": P.etiqueta(dia), "escaneo_utc": P._iso(dia), "calculada": P._iso(calc),
+            "monedas": [{"mercado": "spot", "simbolo": "XUSDT", "close": close_ana, "manana": 30.0, "max_despues": 40.0}]}
+    assert P.rellenar_precio_scan(vivo, clientes={"spot": FakeClient()})
+    assert len(llamadas) == 1 and llamadas[0] == ("XUSDT", "1m", 1, dia + 26 * P.MINUTO_MS)
+    assert np.isclose(vivo["monedas"][0]["precio_scan"], close_ana * 1.05)
+    assert not P.rellenar_precio_scan(vivo, clientes={"spot": FakeClient()})  # ya tenía precio_scan
+    # completar calcula scan_1d incluso si max_despues ya estaba relleno
+    assert P.completar(vivo, cache)
+    esperado = round((cierre_manana / (close_ana * 1.05) - 1) * 100, 2)
+    assert vivo["monedas"][0]["scan_1d"] == esperado
+    assert not P.completar(vivo, cache)
+
+    # 2) Predicción reconstruida: no consulta Binance; usa close de análisis
+    recon = {"version": P.VERSION, "fecha": P.etiqueta(dia), "escaneo_utc": P._iso(dia),
+             "calculada": P._iso(dia + 5 * DIA),
+             "monedas": [{"mercado": "spot", "simbolo": "XUSDT", "close": close_ana}]}
+    assert P.rellenar_precio_scan(recon, clientes={})
+    assert recon["monedas"][0]["precio_scan"] == close_ana
+    assert P.completar(recon, cache)
+    assert recon["monedas"][0]["scan_1d"] == round((cierre_manana / close_ana - 1) * 100, 2)
+
+    # 3) Vela siguiente aún abierta: scan_1d sigue en None
+    abierta = {"version": P.VERSION, "fecha": P.etiqueta(T0 + 15 * DIA), "escaneo_utc": P._iso(T0 + 15 * DIA),
+               "calculada": P._iso(T0 + 15 * DIA + 26 * P.MINUTO_MS),
+               "monedas": [{"mercado": "spot", "simbolo": "XUSDT", "close": close_ana, "precio_scan": close_ana}]}
+    assert not P.completar(abierta, cache) and abierta["monedas"][0].get("scan_1d") is None
+
