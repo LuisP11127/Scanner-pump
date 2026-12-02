@@ -1007,6 +1007,7 @@
   "spot:MLNUSDT": {"base":"MLN","listado":1625464800000},
   "spot:MMTUSDT": {"base":"MMT","listado":1762257600000},
   "spot:MOBUSDT": {"base":"MOB","listado":1651226400000},
+  "spot:MONUSDT": {"base":"MON","listado":1796205600000,"precio_inicial":0.008505},
   "spot:MORPHOUSDT": {"base":"MORPHO","listado":1759503600000},
   "spot:MOVEUSDT": {"base":"MOVE","listado":1733745600000},
   "spot:MOVRUSDT": {"base":"MOVR","listado":1636351200000},
