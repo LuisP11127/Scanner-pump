@@ -1081,6 +1081,7 @@
   "spot:PORTALUSDT": {"base":"PORTAL","listado":1709200800000},
   "spot:PORTOUSDT": {"base":"PORTO","listado":1637064000000},
   "spot:POWRUSDT": {"base":"POWR","listado":1637128800000},
+  "spot:PREDICTUSDT": {"base":"PREDICT","listado":1796983200000,"precio_inicial":0.29},
   "spot:PROMUSDT": {"base":"PROM","listado":1679040000000},
   "spot:PROSUSDT": {"base":"PROS","listado":1674806400000},
   "spot:PROVEUSDT": {"base":"PROVE","listado":1754413200000},
