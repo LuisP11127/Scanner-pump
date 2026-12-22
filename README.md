@@ -174,6 +174,24 @@ Apartado separado optimizado para **operaciones de 1 día** (`python -m scanner_
   1 día desde `calculada` hasta el cierre `00:00 UTC`, en vivo durante el día y congelada al cierre; ✓ si cerró ≥ +10 %).
   Arriba muestra el rendimiento acumulado del Top 5 (aciertos, media 1D y cartera compuesta neta de $1,000).
 
+### Predicción de 10 días con LightGBM (en prueba, no sale en la web)
+
+Un modelo candidato a sustituir al de **Predicción**, que corre aparte para compararlos con días reales
+(`python -m scanner_pump.prediccion_lgbm --sin-actualizar-cache`; se guarda en `datos/prediccion_lgbm/`). No modifica
+`datos/prediccion/`: solo lo lee.
+
+- **Busca lo mismo** que la Predicción: explotar al día siguiente y subir +50 % en 10 días, entre las monedas que aún
+  no explotaron.
+- **Modelo:** media de 3 LightGBM con las 108 variables de la huella y 34 de contexto (de la moneda: rango, retornos,
+  explosiones previas, volumen, antigüedad y distancia a máximos; del mercado: BTC, cuántas monedas suben, cuántas
+  explotan y cuántas llegaron a +50 % en los últimos días). Se entrena cada día con lo que ya tiene resultado.
+- **Confianza:** la puntuación se convierte en probabilidad de llegar a +50 % (`prob`) con el resultado de las
+  elegidas anteriores. De las 5 primeras solo se eligen (`elegida`) las que llegan al 10 %: hay días con menos de 5.
+- **Prueba hacia atrás** (`--probar`, `prueba.json`): pendiente de completar.
+- **Comparación** (`comparacion.json`): cada día en que las dos se calcularon en vivo y ya pasaron los 10 días, las 5
+  primeras de cada una: cuántas llegaron a +50 % y la ganancia por operación, entrando al precio publicado, con venta
+  en +50 %, stop en −20 % y cierre a los 10 días (con comisiones de 0,1 % en futuros y 0,2 % en spot).
+
 ## GitHub Actions
 
 | Workflow | Cuándo | Qué hace |
