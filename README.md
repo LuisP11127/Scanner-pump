@@ -187,7 +187,11 @@ Un modelo candidato a sustituir al de **Predicción**, que corre aparte para com
   explotan y cuántas llegaron a +50 % en los últimos días). Se entrena cada día con lo que ya tiene resultado.
 - **Confianza:** la puntuación se convierte en probabilidad de llegar a +50 % (`prob`) con el resultado de las
   elegidas anteriores. De las 5 primeras solo se eligen (`elegida`) las que llegan al 10 %: hay días con menos de 5.
-- **Prueba hacia atrás** (`--probar`, `prueba.json`): pendiente de completar.
+- **Prueba hacia atrás** (`--probar`, `prueba.json`; mes a mes desde 2025, 355 días, sin mirar el futuro): las 5 primeras
+  llegaron a +50 % el 15,4 % y las elegidas el 17,8 % (1 341 monedas en 307 días), frente al 11,7 % del k-NN actual en
+  los mismos días y al 3,8 % de media. La ganancia por operación fue de +1,1 % en las elegidas y −1,3 % en el actual;
+  no demuestra que se gane dinero. Usa solo las monedas de la caché, casi todas las que Binance tiene hoy. Los
+  resultados de esta prueba (`historial.json`) sirven también para calcular la confianza de cada día.
 - **Comparación** (`comparacion.json`): cada día en que las dos se calcularon en vivo y ya pasaron los 10 días, las 5
   primeras de cada una: cuántas llegaron a +50 % y la ganancia por operación, entrando al precio publicado, con venta
   en +50 %, stop en −20 % y cierre a los 10 días (con comisiones de 0,1 % en futuros y 0,2 % en spot).
