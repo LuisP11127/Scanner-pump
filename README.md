@@ -174,12 +174,34 @@ Apartado separado optimizado para **operaciones de 1 día** (`python -m scanner_
   1 día desde `calculada` hasta el cierre `00:00 UTC`, en vivo durante el día y congelada al cierre; ✓ si cerró ≥ +10 %).
   Arriba muestra el rendimiento acumulado del Top 5 (aciertos, media 1D y cartera compuesta neta de $1,000).
 
+### Predicción de 10 días con LightGBM (en prueba, no sale en la web)
+
+Un modelo candidato a sustituir al de **Predicción**, que corre aparte para compararlos con días reales
+(`python -m scanner_pump.prediccion_lgbm --sin-actualizar-cache`; se guarda en `datos/prediccion_lgbm/`). No modifica
+`datos/prediccion/`: solo lo lee.
+
+- **Busca lo mismo** que la Predicción: explotar al día siguiente y subir +50 % en 10 días, entre las monedas que aún
+  no explotaron.
+- **Modelo:** media de 3 LightGBM con las 108 variables de la huella y 34 de contexto (de la moneda: rango, retornos,
+  explosiones previas, volumen, antigüedad y distancia a máximos; del mercado: BTC, cuántas monedas suben, cuántas
+  explotan y cuántas llegaron a +50 % en los últimos días). Se entrena cada día con lo que ya tiene resultado.
+- **Confianza:** la puntuación se convierte en probabilidad de llegar a +50 % (`prob`) con el resultado de las
+  elegidas anteriores. De las 5 primeras solo se eligen (`elegida`) las que llegan al 10 %: hay días con menos de 5.
+- **Prueba hacia atrás** (`--probar`, `prueba.json`; mes a mes desde 2025, 355 días, sin mirar el futuro): las 5 primeras
+  llegaron a +50 % el 15,4 % y las elegidas el 17,8 % (1 341 monedas en 307 días), frente al 11,7 % del k-NN actual en
+  los mismos días y al 3,8 % de media. La ganancia por operación fue de +1,1 % en las elegidas y −1,3 % en el actual;
+  no demuestra que se gane dinero. Usa solo las monedas de la caché, casi todas las que Binance tiene hoy. Los
+  resultados de esta prueba (`historial.json`) sirven también para calcular la confianza de cada día.
+- **Comparación** (`comparacion.json`): cada día en que las dos se calcularon en vivo y ya pasaron los 10 días, las 5
+  primeras de cada una: cuántas llegaron a +50 % y la ganancia por operación, entrando al precio publicado, con venta
+  en +50 %, stop en −20 % y cierre a los 10 días (con comisiones de 0,1 % en futuros y 0,2 % en spot).
+
 ## GitHub Actions
 
 | Workflow | Cuándo | Qué hace |
 |---|---|---|
 | **Escaneo diario** (`escaneo-diario.yml`) | Cada día a las 00:07 UTC (19:07 hora Lima), justo después del cierre de la vela. También a mano. | Escanea la última vela completa y guarda las explosiones en `datos/seguimiento/`. Actualiza las fechas de listado en `datos/listados.json` (solo los pares nuevos). Deja el informe con los gráficos en **Artifacts → scanner-pump** y la tabla en el resumen. |
-| **Predicción** (`prediccion.yml`) | Cada día a las 00:25 UTC, lanzado por el Worker de Cloudflare `reloj-scanner-pump` (ver abajo), y tras cada escaneo diario. También a mano (se pueden elegir velas de análisis o repetir la prueba). | Pone al día las velas de 2H de todos los pares (en la caché de Actions, no en el repositorio; la primera vez descarga desde 2022, hasta unos 35 minutos), calcula **Predicción** (`datos/prediccion/`) y **Predicción 1D** (`datos/prediccion_1d/`, reutilizando la caché de 2H) y completa los resultados ya conocidos de días anteriores. |
+| **Predicción** (`prediccion.yml`) | Cada día a las 00:25 UTC, lanzado por el Worker de Cloudflare `reloj-scanner-pump` (ver abajo), y tras cada escaneo diario. También a mano (se pueden elegir velas de análisis o repetir la prueba). | Pone al día las velas de 2H de todos los pares (en la caché de Actions, no en el repositorio; la primera vez descarga desde 2022, hasta unos 35 minutos), calcula **Predicción** (`datos/prediccion/`), **Predicción 1D** (`datos/prediccion_1d/`, reutilizando la caché de 2H) y la de 10 días con LightGBM en prueba (`datos/prediccion_lgbm/`), y completa los resultados ya conocidos de días anteriores. |
 | **Web** (`web.yml`) | Tras cada escaneo diario, cada predicción y cada cambio en `main`. | Publica la web en GitHub Pages con todo el seguimiento (`seguimiento.json`), las fechas de listado (`listados.json`), las predicciones (`prediccion/`) y las predicciones 1D (`prediccion_1d/`). |
 | **Tests** (`tests.yml`) | En cada pull request y cambio en `main`. | Pasa los tests y comprueba la huella de la librería de gráficos. |
 

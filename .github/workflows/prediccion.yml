@@ -23,7 +23,7 @@ on:
         required: false
         default: ""
       probar:
-        description: "Repetir la prueba hacia atrás (unos 15 minutos más)"
+        description: "Repetir la prueba hacia atrás (hasta una hora más)"
         type: boolean
         default: false
 
@@ -38,7 +38,7 @@ jobs:
   predecir:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       FECHA: ${{ inputs.fecha }}
       PROBAR: ${{ inputs.probar }}
@@ -75,6 +75,18 @@ jobs:
           if [ "$PROBAR" = "true" ]; then args+=(--probar); fi
           python -m scanner_pump.prediccion_1d "${args[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Predecir 10 días (LightGBM, en prueba)
+        # Corre en paralelo con la Predicción actual para compararlas; no sale en la web. Si falla o se alarga, las
+        # otras dos se guardan igual.
+        continue-on-error: true
+        timeout-minutes: ${{ inputs.probar && 60 || 30 }}
+        shell: bash
+        run: |
+          args=(--sin-actualizar-cache)
+          if [ -n "$FECHA" ]; then args+=(--fecha $FECHA); fi
+          if [ "$PROBAR" = "true" ]; then args+=(--probar); fi
+          python -m scanner_pump.prediccion_lgbm "${args[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Guardar
         shell: bash
         env:
@@ -82,7 +94,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add datos/prediccion datos/prediccion_1d
+          git add datos/prediccion datos/prediccion_1d datos/prediccion_lgbm
           if git diff --cached --quiet; then
             echo "La predicción ya estaba al día."
             exit 0
